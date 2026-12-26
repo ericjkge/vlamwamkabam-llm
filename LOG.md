@@ -90,6 +90,17 @@ Read in full on 2026-12-25 (body + appendices, references skipped). Text copies 
 - State history as one linearly projected token per step, not text.
 - Memory enables in-context adaptation (e.g. changing grasp after a miss) when trained on intervention data with the failed attempt kept in context.
 
+**ExTra** (arXiv 2612.24864, "Camera is All You Need", Lund/NUS, Dec 2026; read in full incl. appendices)
+- Core idea: on a compliant position-controlled arm, the command minus the reached position (the "command-reach disparity") encodes contact force: in quasi-static contact disparity ≈ -K⁻¹·τ_ext (K = joint stiffness).
+- Labels matter more than inputs. Trained on commands: 40-65% (offset is millimetres, buried in centimetres of motion). Trained on reached positions: 3.8%, and torque-aware VLAs given measured torque still only 2.8%. A torque input cannot restore an offset the label lacks.
+- ExTra: frozen VLA (π0.5) fine-tuned on reached positions + a separate 1.02M-parameter MLP residual that outputs the contact offset; command = reached plan + offset. π0.5 goes 40% -> 85% on four KUKA tasks; works on a UR5e from motor current too (42.5% -> 82.5%).
+- Residual inputs: robot state, the VLA's motion plan relative to current position, and a 31-frame history of estimated external torque. It reads no images and not the current deflection. Target normalised per joint. Auxiliary head predicts the next 10 torque frames (weight 0.5). Zero-init output; Gaussian noise 0.1 on torque input, dropout 0.1. Corrects the first 20 of 50 plan steps; 10 executed before replanning at 15 Hz.
+- Same residual on a command-trained base: 55% vs 81% on a reached-position base. Without any torque input the residual still gets CFR 0.72-0.84 offline, but 8/20 vs 15/20 on the robot.
+- Why external torque and not the disparity or raw torque as input: in free motion the disparity also carries tracking lag, inertia and friction; raw joint torque is dominated by gravity, inertia and friction (58.3% vs 78.3% sensor external torque vs 83.3% their estimate). Disparity-as-input is argued, not tested directly.
+- Estimator: rigid-body model + rotor inertia + viscous/Coulomb/Maxwell-slip friction + offset, linear in parameters; parameters AND current-to-torque drive gains identified together by constrained least squares from ~13 min (10.3 min on UR5e) of contact-free motion; runtime generalized momentum observer (no accelerations), 40 ms low-pass. With current only, gains are fixed up to a common scale, which input standardisation cancels. Current-based (UR5e) estimate is much noisier than the KUKA one (free-motion RMS 1.86 Nm, 39.8% false-contact rate) yet the method still worked.
+- Limits they state: base and residual trained in two stages (joint training is future work, untested); shared residual uses a one-hot task input; demos were 60 per task, VR teleop, stiffness 1000 Nm/rad.
+- For us: (1) main action target should be reached follower positions with command-minus-reached as a separately normalised offset target; in LeRobot data `action` is the command and next `observation.state` is the reached position. (2) Free-motion identification could replace the known-weight Kt calibration and the separate friction fit. (3) SO-101 servos have no gravity compensation, so the raw disparity is even more gravity-contaminated than in the paper. (4) Community data has no current, so motor torque there would have to come from disparity x servo stiffness (P gain) before subtracting gravity, inertia and friction. (5) Our single-model version (torque in, offset out, one network) is the untested joint variant.
+
 **π1** (PDF supplied by user, Dec 2026)
 - Starts from text-only Qwen3 8B; ViT-g/16 trained from scratch with contrastive, captioning, action (ℓ1 + contrastive), grounding and dense-prediction objectives.
 - One generation expert predicts action chunk and future video latents (frozen VAE) by flow matching. Asymmetric mask: video tokens attend to action tokens, never the reverse, so video is training-only. KI applies.
@@ -114,8 +125,8 @@ Known weaknesses:
 ## Open items
 
 - Check camera resolution and frame rate in code once the cameras are plugged in.
-- `contact_log.py` reads with no retries and ignores the per-servo error flag; logs contain single-sample glitches (e.g. a temperature of 57 between neighbours of 34).
-- Logging loop runs at about 52 Hz against a 60 Hz setting.
+- (fixed 2026-12-25, see log) `contact_log.py` read with no retries and ignored the per-servo error flag.
+- (fixed 2026-12-25) Logging loop ran at about 52 Hz against a 60 Hz setting.
 - Current-to-torque for the followers needs empirical calibration (known weights at a known lever arm).
 
 ## Log
@@ -143,3 +154,35 @@ Known weaknesses:
 - Sampled a few hundred rows each and keyword-counted questions (rough): spatial / physical-property share was PixMo-AskModelAnything 12% / 1% (web screenshots, counting, OCR, 74-word answers; rejected), VQAv2 7-10% / 1%, GQA 33% / 1% (templated wording, short answers), RefSpatial nearly all spatial (multi-turn; not chosen).
 - PhysObjects (https://iliad.stanford.edu/pg-vlm/): fragility, deformability, material, mass + container properties; 39.6K crowd + 417K automated annotations on EgoObjects images; download is a Google Drive link on that page. Not yet checked: annotation format, whether images are bundled, license. Not on the Hub.
 - Skills only robot data can teach: judging state/success, multi-camera + history use, next-subtask choice, shapes as strokes.
+
+### 2026-12-25: Step 1 started (rig readiness)
+- `scripts/contact_log.py` rewritten: ports from `ports.env`, 2 read retries, per-servo status byte logged, fixed-deadline timing, added speed and command columns, `--passive` (read-only, no torque change) and `--seconds`. Passive 10 s test on both followers: 60.0 Hz, 0 failed reads, 0 late steps, read takes ~4 ms. Teleop mode not yet re-tested after the rewrite.
+- Old 52 Hz rate was sleep overshoot accumulating (step itself took ~7 ms).
+- Single-sample jumps in voltage and temperature (e.g. 27 -> 38 -> 27) persist with status byte 0 and no read error, only on servos 4-6, about 29 in 7,200 servo-samples. Looks like noise in the servo's own reading, not a comms fault. Position and current were clean. Neither field is used for force; median-filter if ever needed.
+- Cameras: macOS lists three "USB HD Camera" (UVC VendorID 7749 ProductID 32802). OpenCV capture is blocked until VS Code is granted camera permission, so resolution and frame rate are still unchecked.
+- Project renamed to `vlamwamkabam-llm` in pyproject; `.venv` rebuilt (old one pointed at the previous folder path).
+
+### 2026-12-26: Cameras and power
+- Cameras checked after granting VS Code camera permission (needed a full quit, not a window reload). OpenCV index 0 = overhead, 1 = right wrist, 2 = left wrist (confirmed by user), 3 = laptop FaceTime camera (ignore). Indices can change on replug.
+- Each USB camera: default 1280x720 at 30 fps; 640x480 at 30 fps also works; 1920x1080 and 60 fps requests fall back to 720p30. All three together hold 30 fps at both 720p and 480p.
+- Follower supplies changed from 12 V 2 A to 12 V 5 A (user, 2026-12-26). Same voltage, so no change to servo constants; higher current headroom means less voltage sag under load.
+
+## 2026-12-26 — contact-free recording and first dynamics fit
+
+- Recording: `logs/contact_20261226_082311.csv`, 15.9 min, 59.98 Hz, 0 failed reads, 0 status flags, 5 late steps (max gap 157 ms). Each arm joint covers 185–235° of range, 12–13 still poses of ≥ 2 s per arm.
+- Fit script: `scripts/fit_dynamics.py <csv> [current|duty|phase]` (needs `uv run --with pin --with scipy`); URDF in `assets/`. Every 5th 30 s block held out; rows where the joint is still are left out of the fit.
+- The servo's current reading is unsigned and far too small to be motor current (median 1–3 ticks while moving; datasheet no-load is ~28 ticks). Fitted gravity with Kt·I is 0.14× the URDF's. It behaves like supply-side current (motor current × PWM duty).
+- Two alternatives agree with each other: PWM duty (the `load` register) × datasheet stall torque, and current ÷ duty × Kt. Both give gravity at 0.5–0.6× the URDF with shape correlation 0.97–0.99 on shoulder lift, elbow, wrist flex. The duty signal's fitted viscous term (0.55 N·m·s/rad) matches the back-EMF expected from the datasheet no-load speed (0.62).
+- Held-out residual on moving samples, duty signal: 0.03–0.07 N·m per joint (R² 0.99, mostly back-EMF). On still samples 0.09–0.14 N·m (static friction band).
+- Not explained: why gravity is 0.55× the URDF and not ≥ 1× (the real arm carries cameras). A known weight held at the gripper would settle the absolute scale.
+- The `load` sign is opposite to the position direction on all joints; the script flips it.
+- Decision (user): torque signal is PWM duty, not current. PLAN.md updated.
+- K and D fit (`scripts/fit_kd.py`, 30 Hz, results in `calib/kd.json`): arm joints K = 4.1–7.8 N·m/rad, held-out R² 0.93–0.98, error 0.05–0.10 N·m. D is small and changes sign between joints, so it adds little. Gripper is weaker (R² 0.62–0.74). No saturation occurred in the recording, so the clip is untested.
+- Gravity mismatch, looked into: split by direction, the duty torque follows URDF gravity at 0.76–1.05× when lifting and only 0.0–0.25× when lowering. The gears carry most of the load on the way down. Added a load-dependent gear friction term (μ·|gravity|·sign of velocity, fitted μ ≈ 0.4) to `fit_dynamics.py`; held-out error on shoulder lift fell from 0.067 to 0.035 N·m, elbow 0.042 to 0.033.
+- After that, fitted gravity is still 0.55–0.64× the URDF (shape correlation 0.99–1.00). Fitted link inertia agrees with the URDF on shoulder lift, elbow and wrist flex (0.015 vs 0.015, 0.006–0.007 vs 0.007, 0.0009 vs 0.0010 kg·m²); shoulder pan is 1.6×. Inertia is weakly identified (it overlaps with the per-joint armature term), so this does not settle the torque scale. Open: either the torque scale is right and the URDF is heavier than the real arm, or the scale is low. A known weight in the gripper would decide it.
+- Known-weight test (`logs/contact_20261226_095327.csv`, left arm, 62 g in the gripper, shoulder lift moved up and down; loaded 44–76 s, empty 88–110 s). Empty, the model's error on shoulder lift while moving is ±0.007 N·m. Loaded, the external torque estimate is 0.61–0.66× the weight's true torque when lifting and 0.20–0.22× when lowering. Lifting can only read high (gear friction adds), so the duty torque scale is low: one unit is about 1.7–2 real N·m. This matches the arm's own gravity coming out at 0.55–0.64× the URDF, so the URDF masses are about right and the scale factor is the whole mismatch. Cause not known (datasheet stall torque × duty underestimates torque at low duty).
+- While the joint is still, the estimate is off by about 0.13 N·m either way (static friction); the 62 g weight is not visible there.
+- Contact test (`logs/contact_20261226_100144.csv`, left arm then right). External torque rises on the expected joints: pressing down on the table shows on shoulder lift (+0.4) and, on the left arm, wrist flex (−0.5); pushing sideways shows on shoulder pan with the sign following the direction (−0.5 / +0.3 to +0.4); grasps show on the gripper (−0.15 to −1.45). At rest with no contact, shoulder lift and elbow sit at 0.1–0.2 either way (static friction), so contacts were 2–4× the resting error on the arm joints.
+- Gripper: on the hard block it stops at 0.64 rad; torque peaked at −1.45 for about 1.5 s and then dropped to −0.58 and stayed there, which looks like the servo's overload protection. On the sponge it closes almost fully (0.06 rad) and torque builds gradually to −0.6 to −0.7. So hard and soft differ in where the gripper stops and how fast torque builds, not in the final torque.
+- Step 1 sanity checks all pass, with two caveats: torque units are about 0.55× real N·m, and the estimate is blind to about 0.1–0.2 N·m while a joint is still.
+- Cleanup: `fit_dynamics.py` now uses duty only (the `current` and `phase` options are gone) and writes `calib/dynamics.json`; `pin` and `scipy` are project dependencies, so plain `uv run` works. Deleted the dropped-signal fit file and the 1-minute logger trial. Refit gives the same numbers.
