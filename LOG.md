@@ -4,13 +4,13 @@ Notes for future agent sessions. Newest entries at the bottom of the Log section
 
 ## Goal
 
-Train a small π1-style VLA with force sensing on a bimanual SO-101. Plan lives in the Google Doc "Winter Project Log" (Main tab): https://docs.google.com/document/d/1axBMmrpjfDtDIeJNPgRmYHsQNR-KgRBvr4tcPgi4gjk
+Train an agentic VLA on a bimanual SO-101: a VLM that calls tools (Python, plan diff, memory diff) and writes `<motion>` reasoning, plus an action expert that conditions on it. The plan is in [PLAN.md](PLAN.md). (Until 2026-12-31 the project was a π1-style VLA with force sensing, planned in a Google Doc; that doc is no longer current.)
 
 ## Hardware
 
 - Seeed SO-ARM101 bimanual kit: 2 leaders, 2 followers, one servo driver board per arm.
-- Serial ports are in `ports.env` (also hard-coded in `scripts/contact_log.py`).
-- Cameras: 3 USB cameras, one third-person on a stand and one on each follower wrist. Resolution and frame rate not yet checked.
+- Serial ports are in `ports.env` (read by `scripts/contact_log.py`).
+- Cameras: 3 USB cameras, one overhead and one on each follower wrist. 1280x720 at 30 fps by default (see 2026-12-26).
 - Grippers: rigid (flexible ones are in the kit, unused).
 - Follower servos: STS3215-C018 (12V, 1/345) on all six joints. Not read off the sticker, but follower logs show 11.8-12.0 V and LeRobot/Seeed docs say the 12V (Pro) follower uses this variant throughout.
 - C018 spec sheet (Feetech, 2023-07-20, via web search snippets, PDF not opened): stall 30 kg·cm at 2.7 A, Kt 11 kg·cm/A (about 1.08 N·m/A, so about 0.007 N·m per 6.5 mA current tick), no-load current 180 mA, rated 10 kg·cm at 900 mA. One retailer lists 1 Ω motor resistance, which looks wrong against 12 V / 2.7 A; unconfirmed.
@@ -24,9 +24,10 @@ About $5k total: roughly $500 on Modal, the rest on AWS. Setup details to come f
 
 ## Repo state
 
-- `scripts/contact_log.py`: bimanual teleop that logs follower position, load, voltage, temperature and current to `logs/*.csv`.
-- Calibration is done through the lerobot CLI; there is no calibration code here.
-- Not a git repo yet.
+- `scripts/contact_log.py`: bimanual teleop that logs follower position, speed, load, voltage, temperature, current and command to `logs/*.csv`. It records no camera frames.
+- `assets/so101_new_calib.urdf`: arm model, needed for the `fk` and `ik` helpers (via `pin`).
+- Arm calibration is done through the lerobot CLI; there is no calibration code here.
+- The torque-estimation code and data from step 1 (`fit_dynamics.py`, `fit_kd.py`, `calib/`, `logs/`) were removed on 2027-01-01 and are in git history (commit f6808f5).
 
 ## Paper notes (design-relevant facts only)
 
@@ -99,7 +100,7 @@ Read in full on 2026-12-25 (body + appendices, references skipped). Text copies 
 - Why external torque and not the disparity or raw torque as input: in free motion the disparity also carries tracking lag, inertia and friction; raw joint torque is dominated by gravity, inertia and friction (58.3% vs 78.3% sensor external torque vs 83.3% their estimate). Disparity-as-input is argued, not tested directly.
 - Estimator: rigid-body model + rotor inertia + viscous/Coulomb/Maxwell-slip friction + offset, linear in parameters; parameters AND current-to-torque drive gains identified together by constrained least squares from ~13 min (10.3 min on UR5e) of contact-free motion; runtime generalized momentum observer (no accelerations), 40 ms low-pass. With current only, gains are fixed up to a common scale, which input standardisation cancels. Current-based (UR5e) estimate is much noisier than the KUKA one (free-motion RMS 1.86 Nm, 39.8% false-contact rate) yet the method still worked.
 - Limits they state: base and residual trained in two stages (joint training is future work, untested); shared residual uses a one-hot task input; demos were 60 per task, VR teleop, stiffness 1000 Nm/rad.
-- For us: (1) main action target should be reached follower positions with command-minus-reached as a separately normalised offset target; in LeRobot data `action` is the command and next `observation.state` is the reached position. (2) Free-motion identification could replace the known-weight Kt calibration and the separate friction fit. (3) SO-101 servos have no gravity compensation, so the raw disparity is even more gravity-contaminated than in the paper. (4) Community data has no current, so motor torque there would have to come from disparity x servo stiffness (P gain) before subtracting gravity, inertia and friction. (5) Our single-model version (torque in, offset out, one network) is the untested joint variant.
+- For us (written when touch was planned; touch is cut as of 2027-01-01): (1) main action target should be reached follower positions with command-minus-reached as a separately normalised offset target; in LeRobot data `action` is the command and next `observation.state` is the reached position. (2) Free-motion identification could replace the known-weight Kt calibration and the separate friction fit. (3) SO-101 servos have no gravity compensation, so the raw disparity is even more gravity-contaminated than in the paper. (4) Community data has no current, so motor torque there would have to come from disparity x servo stiffness (P gain) before subtracting gravity, inertia and friction. (5) Our single-model version (torque in, offset out, one network) is the untested joint variant.
 
 **π1** (PDF supplied by user, Dec 2026)
 - Starts from text-only Qwen3 8B; ViT-g/16 trained from scratch with contrastive, captioning, action (ℓ1 + contrastive), grounding and dense-prediction objectives.
@@ -110,24 +111,15 @@ Read in full on 2026-12-25 (body + appendices, references skipped). Text copies 
 - Task-level reasoning every 1-2 s, motion-level every ~250 ms; action expert conditions on the latest motion-level text.
 - Ablation order of importance on long tasks: action-native base > reasoning > video co-training ≈ advantage.
 
-## Label notes (moved from PLAN.md, 2026-12-25)
+## Label notes
 
-Value notes: the success flag gives the sparse reward (−1 per step, 0 on success, large negative on failure, as in RECAP). Completion timestep keeps trailing footage out of steps-to-go. Task grouping normalises values by the longest episode in the group.
-
-Known weaknesses:
-
-- Qwen3 has never seen SigLIP2 features, so the vision-language data must align the two as well as preserve knowledge.
-- Community data is mostly successful demos, so the value signal there will be weak until our own failures and recoveries are added.
 - Subtask segmentation is the root label: plan, memory and reasoning traces all derive from it.
 - Community episodes are short (often one to three subtasks), so their plan and memory labels are nearly trivial. Long-horizon structure has to come from our own multi-step demos.
-- Recovery and failure episodes need plan and memory labels too, so the memory learns to handle retried subtasks (MEM's finding).
+- Recovery episodes need plan and memory labels too, so the memory learns to handle retried subtasks (MEM's finding).
 
 ## Open items
 
-- Check camera resolution and frame rate in code once the cameras are plugged in.
-- (fixed 2026-12-25, see log) `contact_log.py` read with no retries and ignored the per-servo error flag.
-- (fixed 2026-12-25) Logging loop ran at about 52 Hz against a 60 Hz setting.
-- Current-to-torque for the followers needs empirical calibration (known weights at a known lever arm).
+- Inference hardware (see PLAN.md).
 
 ## Log
 
@@ -186,3 +178,31 @@ Known weaknesses:
 - Gripper: on the hard block it stops at 0.64 rad; torque peaked at −1.45 for about 1.5 s and then dropped to −0.58 and stayed there, which looks like the servo's overload protection. On the sponge it closes almost fully (0.06 rad) and torque builds gradually to −0.6 to −0.7. So hard and soft differ in where the gripper stops and how fast torque builds, not in the final torque.
 - Step 1 sanity checks all pass, with two caveats: torque units are about 0.55× real N·m, and the estimate is blind to about 0.1–0.2 N·m while a joint is still.
 - Cleanup: `fit_dynamics.py` now uses duty only (the `current` and `phase` options are gone) and writes `calib/dynamics.json`; `pin` and `scipy` are project dependencies, so plain `uv run` works. Deleted the dropped-signal fit file and the 1-minute logger trial. Refit gives the same numbers.
+
+## 2026-12-31 — project pivot to an agentic VLA
+
+- Decision (user): drop the "π1-style VLA with touch" framing. New project: one model whose decoder chooses between tool calls (Python, plan diff, memory diff) and `<motion>`, which triggers the action expert. PLAN.md rewritten; step 1 kept as done.
+- Decisions (user): Qwen3.5-4B backbone (on the Hub: image-text-to-text, Apache 2.0, 4.7B parameters, released 2026-02-27); full fine-tuning with knowledge insulation, not LoRA; co-training for preservation; no value expert or advantage conditioning; three raw frames per camera; agentic history bounded to the current motion step; Python only computes, motion goes through `<motion>`; no `get_image` tool; tasks are draw a named shape, arrange blocks in a pattern, tic-tac-toe. Touch is "probably" dropped; left as an open bolt-on.
+- π1 Fig. 3: the generation expert takes VAE-encoded video as an input as well as attending to backbone KVs. The paper does not say how many future latents it predicts. Earlier PI models (π0, π0.5, π0.7) give the action expert no image input.
+- RAX (arXiv 2610.22496): frozen frontier coding agent; SDK exposed as MCP tools. Real-robot tools (its Table 11): RGB-D images, pixel to 3D point, straight-line end-effector moves, joint moves with path checks, grasp to a width with a set force, plus status and request_operator; the RB-Y1 adds FK, IK and dry-run checks. All task-specific perception and control is written by the agent. No learned policy is called.
+- CaP-X (arXiv 2603.22435): one program per turn; no frontier model matches human-written code zero-shot; code is brittle on contact-rich tasks; a code-plus-VLA hybrid is named as future work.
+- PhysObjects (checked 2026-12-26, no longer needed): annotations only, CC BY 4.0; soft/fragile/heavy labels are pairwise comparisons across images; images come from EgoObjects separately.
+- Old plan is in git history (commit 168940d plus the uncommitted step-1 edits, now overwritten in PLAN.md).
+- Decisions (user, 2026-12-31): Qwen3.5-4B; metadata in; 1 Hz frame history; no future video prediction, so the action expert takes no frames; inference hardware still open (maybe cloud).
+- Decision (user, 2026-12-31): the action expert takes fresh frames through the VLM's vision encoder at its own rate, with dropout in training. Reason: the expert runs about 10x faster than the VLM. This is not π1's stated reason for its VAE input.
+- Decisions (user, 2026-12-31): joint state to the VLM as text; `state` helper removed; `pixel_to_world` / `world_to_pixel` by overhead-camera homography; script output is whatever it prints, kept short by prompt; agent traces (code, plan and memory diffs) come from demos and rig photos only; community data gets motion-level reasoning labels only; labelling via Claude Code headless (user has ample quota).
+- Decisions (user, 2026-12-31): post-training 80/20 agreed; co-training data from stock Qwen's own outputs agreed; no corruption of the previous plan and memory.
+- Decisions (user, 2026-12-31): two training stages (stage 1 community + general data, stage 2 adds demos and agentic traces); stage mixes 80/20 and 60/10/20/10; fresh-frame dropout 20%; demos 400/400/200 at 80% successes and 20% recoveries, no deliberate failures; ablations (code off; plan and memory off) at 20 trials per task; metadata kept for now as its own prompt part after the task; held-out shapes plus sign and heart, held-out patterns circle and L-shape.
+- Decision (user): demo lists are 8 trained + 2 held out per task. Shapes: line, arc, circle, triangle, square, rectangle, zigzag, X; held out heart, five-pointed star. Patterns: row, column, diagonal, square, rectangle, triangle, T-shape, V-shape; held out circle, L-shape.
+- Decision (user, 2026-12-31): general data is two existing datasets with their own labels, 50/50, no self-distillation: the tool_calling split of nvidia/Nemotron-Post-Training-Dataset-v1 (310,051 examples, CC BY 4.0) and selected HuggingFaceM4/FineVision subsets (185 subsets; includes vqav2, cocoqa, spatialsense, objects365_qa and three text code subsets). Qwen3.5's own training data is not disclosed (no technical report). Considered and dropped: Toucan, Hermes, ToolACE, CodeActInstruct, Code-Feedback, RoboPoint, RefSpatial, MBPP, PixMo-Points, GQA.
+- Decision (user, 2026-12-31): agentic traces are labelled in hindsight on all tasks (no code-first collection).
+- Decision (user, 2026-12-31): the block-pattern task is replaced by dropping blocks into opaque trays by count. Guiding principle from the user: tasks should be high in cognitive complexity and low in mechanical complexity.
+- Decision (user, 2026-12-31): tic-tac-toe is played with coloured blocks on a grid, not drawn. Trays are lidded boxes with a wide hole so no camera sees inside.
+- Decision (user, 2026-12-31): no separate code examples from rig photos; code calls come only from the demo traces.
+- Decision (user, 2027-01-01): the tray task is replaced by a cups task (blocks hidden under cups, reveal on request).
+- Decision (user, 2027-01-01): the cups task is replaced by fulfilling customer orders (drop x blocks into one coloured box, y into another). Opaque lidded boxes and the trained/held-out split are proposed, not confirmed.
+- Decision (user, 2027-01-01): customer orders use assorted objects, not just blocks. Unseen objects as a held-out case is proposed, not confirmed.
+- Decision (user, 2027-01-01): the drawing task is replaced by recreating shapes with blocks. Shape lists carried over from drawing; 4–10 blocks per shape and varied size and position are proposed, not confirmed.
+- Decision (user, 2027-01-01): customer orders have 10 objects on the table, 2 boxes and 1–3 objects per box; held out is 3 boxes. Boxes are tissue boxes so the contents are hidden. At least three box colours in training. Larger counts and unseen objects dropped as held-out cases.
+- Decisions (user, 2027-01-01): touch and contact work are cut from this project (too much time); touch-related servo data is still recorded in demos. Inference hardware TBD. Remaining proposed details (block counts per shape, order object choice, ablations on held-out cases) removed from the plan as unnecessary for now.
+- Cleanup (2027-01-01): removed `scripts/fit_dynamics.py`, `scripts/fit_kd.py`, `calib/` and `logs/` (touch is cut) and the `scipy` dependency. Updated the Goal, Hardware, Repo state, Label notes and Open items sections. Not committed.

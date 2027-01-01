@@ -1,121 +1,142 @@
 # Plan
 
-A small π1-style VLA with force sensing on a bimanual SO-101. Everything here is decided unless tagged **Proposed** (suggested, not yet agreed) or **Open** (needs a decision). Background notes live in [LOG.md](LOG.md).
+An agentic VLA on a bimanual SO-101. Everything here is decided unless it is tagged **Open**. Background notes are in [LOG.md](LOG.md).
 
 ## Goal
 
-- Keep three π1 properties: action-native pretraining, joint action and video generation, RL in pretraining.
-- Headline claim: force sensing lets a small VLA do contact tasks that position-only policies cannot. Second claim: it follows instructions.
-- Budget: about $5k of compute (roughly $500 Modal, the rest AWS), enough for one or two large runs.
-- Hardware: bimanual SO-101, three cameras (one third-person, two wrist), rigid grippers.
+Train an agentic VLA.
+
+- ALMs are flexible because they can call tools and reason with code, but direct control with end-effector coordinates is slow and coarse.
+- VLAs are fast and output continuous actions, but their output space is constrained (limited chain-of-thought patterns, rigid reasoning hierarchies).
+- New design: the VLM reasons like an agent using code and plan and memory diff tools, then writes motion-level reasoning; an action expert conditions on its KV cache.
+- Budget: about $5k of compute.
+- Hardware: bimanual SO-101, three cameras (one overhead, two wrist).
 
 ## Model
 
-| Component | Inputs | Outputs |
+| | Agentic VLM | Action expert |
 |---|---|---|
-| Vision encoder (SigLIP2, pre-trained, fine-tuned during pretraining) | frames from three cameras, current + five past | image tokens |
-| Backbone (Qwen3-1.7B, text-only start) | image tokens, task prompt, previous plan and memory, metadata, advantage quantile, joint state and force | task-level reasoning, subtask, plan, memory, motion-level reasoning; FAST action tokens (training only) |
-| Generation expert (from scratch) | backbone features, noisy action chunk, noisy video latents | chunk of reached positions and contact offsets; future video latents (training only) |
-| Value expert (from scratch) | backbone features; action chunk for Q | V and Q return distributions, which give the advantage quantile |
+| Initialization | Qwen3.5-4B | random, about 300M |
+| Training | full fine-tuning | from scratch |
+| Inputs | system prompt, task, metadata, frames, joint state, plan, memory, agent history | the VLM's KV cache up to the motion reasoning, fresh frames, joint state, noisy actions, timestep |
+| Outputs | tool calls, motion reasoning, FAST tokens (training only) | continuous action chunks |
+| Loss | cross-entropy | flow matching |
+| Frequency | about 1 Hz | about 10 Hz |
 
-- Joint state and force enter the backbone as linearly projected tokens.
-- Reasoning: task-level and motion-level, as in π1.
-- Visual memory: five past frames at 1 Hz on all cameras, as raw tokens, from the start of pretraining. History is dropped on 30% of samples.
-- Inference uses a rolling KV cache; training uses the matching sliding-window attention.
-- Value: as in π1. V and Q with a distributional TD loss, trained jointly with the policy. The policy is conditioned on a continuous advantage quantile computed on the fly.
-  - Quantile = where the action's Q falls in the return distribution V predicts.
-  - Reward as in RECAP (−1 per step, 0 on success, large negative on failure).
-  - Warm-up: q = 0 for the first 50% of pretraining, then condition normally with q = 0 on 30% of samples (as RECAP).
+- Knowledge insulation: the action expert's gradients do not reach the VLM.
+- The VLM sees three frames per camera: the current one and two past ones, one second apart.
+- The agent history holds the tool calls and results from the current motion step only.
+- Joint state is given to the VLM as text.
+- The prompt has separate parts in this order: system prompt, task, metadata, then the rest.
+- The metadata is speed, quality and mistake.
+- Fresh frames are the current frames, passed through the VLM's vision encoder and given straight to the action expert. They are dropped on 20% of training samples.
+- **Open:** inference hardware, to be decided.
 
-## Force sensing
+## Tools
 
-Follows ExTra (arXiv 2612.24864), but in one model instead of a frozen VLA plus a separate network.
-
-- Input: the last 1 second of per-joint external torque at 30 Hz (30 frames). External torque = motor torque − gravity − inertia − friction.
-- Output per arm: 6 reached positions (where the follower gets to) + 6 contact offsets (command − reached). The servo command is their sum.
-- Estimating external torque:
-  1. Motor torque = stall torque from the datasheet (30 kg·cm at 12 V) × PWM duty, which the servo reports as `load`. The servo's current reading is not usable.
-  2. Write the arm model as motor torque = φ(q, q̇, q̈)·θ + external torque, where θ holds the gravity, inertia and friction parameters.
-  3. Record about 15 minutes of contact-free teleop, where external torque is zero.
-  4. Fit θ by least squares, separately for each arm. The URDF values are the sanity check.
-  5. Fit K and D by least squares so that motor torque = clip(K·e) − D·q̇, on the same recording resampled to 30 Hz like community data.
-  6. On our demos: external torque = stall torque × duty − φ·θ.
-  7. On community data: external torque = clip(K·e) − D·q̇ − φ·θ, with e = command − reached and q̇ from position differences.
-- q̈ is low-pass filtered, or the inertia term is dropped if the fit shows it is negligible.
-- Force is an input from the start of pretraining, with a metadata flag for measured vs estimated.
-- The force input is dropped on some samples. **Open:** the rate.
-
-## Pretraining data
-
-Mixture: 30% vision-language, 60% robot, 10% text. Final ratios are set at step 2.
-
-### Vision-language
-
-| Purpose | Dataset |
+| Tool | What it does |
 |---|---|
-| Align SigLIP2 to the LLM | PixMo-Cap |
-| General question-answering | VQAv2 |
-| Spatial words (left/right, next to) | GQA |
-| Object properties (fragile, soft, heavy) | PhysObjects |
-| Pointing | PixMo-Points |
-| Grounding on our embodiment | points and boxes on our robot frames |
+| Plan diff | edits the stored plan |
+| Memory diff | edits the stored memory |
+| Python sandbox | runs a script and returns what it prints |
+| `<motion>` tags | motion-level reasoning; triggers the action expert |
 
-### Robot
+The sandbox has numpy and these pre-loaded helpers:
 
-- SO-100/101 only.
-- Our task demos, at about 15–20% of the robot share. Held-out cases stay out.
-- Community data: a crawl of every SO-100/101 dataset on the Hub (about 21,000 candidate datasets, an estimated 4,000–9,000 hours before cleaning, about 6% of datasets bimanual).
-- Action and state are 12 values: left arm, then right arm. A single-arm episode goes into a random arm slot; the other slot is masked (no loss, inputs blanked), and the prompt says which arm is active. Bimanual community sets are upweighted.
-- Filter the crawl with heuristics first, then VLM-label a few hundred hours. Details later.
+| Helper | Returns |
+|---|---|
+| `point(camera, "object")` | pixel location |
+| `pixel_to_world(pixel)` | position on the table plane |
+| `world_to_pixel(position)` | pixel location |
+| `fk(joints)` | gripper pose (forward kinematics) |
+| `ik(pose)` | joint angles (inverse kinematics) |
 
-Labels:
+- The two pixel helpers use a homography between the overhead camera and the table plane.
+- The system prompt tells the agent to keep script output short.
 
-| Group | Label | Source |
-|---|---|---|
-| Actions | Continuous actions | dataset |
-| | FAST tokens | computed |
-| Reasoning | Task prompt | VLM rewrite |
-| | Task-level reasoning (`<think>`) | VLM |
-| | Subtask text | VLM |
-| | Plan | VLM |
-| | Memory | VLM |
-| | Motion-level reasoning (`<think>`) | VLM |
-| | Points and boxes on frames | VLM |
-| Metadata | Speed | episode length |
-| | Quality | VLM |
-| | Mistake | VLM |
-| Value | Success flag per episode | VLM |
-| | Completion timestep | end of last subtask |
-| | Task grouping | dataset ID or task prompt |
-| Video | Future video latents | frozen VAE |
+## Training
 
-### Text
+Both stages use the same prompt layout and tool definitions. Shares are by sample.
 
-- A sample of a general instruction chat set (SmolTalk) in Qwen3's chat format. Its job is to keep general language and instruction-following ability.
+### Stage 1: actions
 
-## Task demos
+| Dataset | Share | VLM learns | Action expert learns |
+|---|---|---|---|
+| Community robot | 80% | motion-level reasoning (FAST tokens) | continuous actions |
+| General tool use and vision-language | 20% | to keep its existing abilities | — |
 
-Per task: 400 episodes (300 successes, 60 successful recoveries, 40 failures).
+Plan, memory and agent history are empty, since community data has no tool calls.
 
-| Task | Trained on | Held out |
-|---|---|---|
-| Pick-and-place | soft: chips, marshmallows, sponge cubes; hard: wood block, eraser, lego block | paper cup (soft), rock (hard) |
-| Whiteboard: draw and wipe | horizontal line, vertical line, circle, triangle, square, X; wipe names which of two shapes to erase | plus sign, diamond |
-| Cable: plug and unplug on a two-socket power strip | both sockets, strip at a few fixed spots | strip at an unseen spot; instruction names the side |
+### Stage 2: agent
 
-- Whiteboard subtasks are labelled as single strokes, and each shape varies in position and size.
+| Dataset | Share | VLM learns | Action expert learns |
+|---|---|---|---|
+| Demo robot | 60% | motion-level reasoning (FAST tokens) with plan, memory and history filled in | continuous actions |
+| Community robot | 20% | motion-level reasoning (FAST tokens) | continuous actions |
+| Agentic traces | 10% | plan diffs, memory diffs, code calls | — |
+| General tool use and vision-language | 10% | to keep its existing abilities | — |
 
-## Post-training
+- Demo robot samples are the moments in a demo where the next output is motion.
+- Agentic traces are the moments where the next output is a tool call.
 
-- 80% task demos, 20% community data. The demos are the same ones used in pretraining.
-- No online RL and no simulator. RL is offline, as in π1.
+## Data collection
+
+All labelling runs through Claude Code headless.
+
+### Community robot
+
+- Every SO-100/101 dataset on the Hugging Face Hub, filtered with heuristics. A few hundred hours are labelled.
+- Action and state are 12 values: the left arm, then the right. A single-arm episode goes into a random arm slot, and the other slot is masked.
+
+| Label | Source |
+|---|---|
+| Continuous actions | dataset |
+| FAST tokens | computed |
+| Task prompt | VLM rewrite |
+| Motion-level reasoning | VLM |
+| Speed | episode length |
+| Quality, mistake | VLM |
+
+### Demo robot
+
+Teleoperated on our rig, with the same labels as community robot data. Touch-related servo data is recorded alongside each demo but not used in this project.
+
+| Task | Relies on | Episodes | Trained on | Held out |
+|---|---|---|---|---|
+| Recreate a named shape with blocks | code (strong), plan (medium), memory (weak) | 400 | line, arc, circle, triangle, square, rectangle, zigzag, X | heart, five-pointed star |
+| Fulfill a customer order | code (weak), plan (strong), memory (strong) | 400 | 2 boxes, 1–3 objects each | 3 boxes, 1–3 objects each |
+| Play tic-tac-toe with blocks | code (strong), plan (medium), memory (weak) | 200 | games against a person | new games |
+
+- Each order starts with 10 objects on the table. The order boxes are coloured tissue boxes, so the contents are hidden and the model has to remember them.
+- Training uses at least three box colours, two at a time, so the held-out third box is not a new colour.
+- 80% clean successes and 20% successful recoveries in each task.
+
+### Agentic traces
+
+Labelled over each demo in hindsight: the operator demonstrates freely, and the tool calls are written afterwards to match what happened.
+
+1. Cut the episode into subtask segments.
+2. At the start, write a plan diff that lists the subtasks.
+3. At the end of each segment, write a plan diff that ticks the finished subtask and a memory diff that records what changed.
+4. Add a code call only where the agent needs to compute something. Keep it only if the script runs and its output matches what the arm did.
+5. Write the `<motion>` text within each segment.
+
+### General tool use and vision-language
+
+Existing datasets with their own verified labels, converted to Qwen3.5's chat and tool-call format. Split 50/50.
+
+| Dataset | Covers |
+|---|---|
+| Nemotron post-training v1, tool-calling split | tool calling |
+| FineVision, selected subsets | general vision questions, spatial relations, object grounding, Python |
+
+- Preservation check: score the stock and trained models on a few hundred held-back prompts from each, after stage 1 and after stage 2.
 
 ## Evaluation and release
 
-- No baseline comparisons.
-- 20 trials per task on the seen split and 20 on the held-out split (120 in total). Report success rate and record videos.
-- Inference-time ablations, enabled by training-time dropout: force off, visual history off, metadata/advantage off, reasoning off. **Open:** trial counts.
-- Release: blog post and X thread.
+- 20 trials per task on seen cases and 20 on held-out cases. We report success rate and record videos, with no baseline comparisons.
+- Two ablations, one with code turned off and one with plan and memory turned off, at 20 trials per task each.
+- Release as a blog post and an X thread.
 
 ## Steps
 
@@ -133,71 +154,81 @@ Per task: 400 episodes (300 successes, 60 successful recoveries, 40 failures).
   - external torque rises on contact, on the expected joints
   - the community-style estimate tracks the duty-based torque
 
-### 2. Cost estimate and sizing
+### 2. Tools and prompt
+
+- [ ] Build the Python sandbox and the helpers (`point`, `pixel_to_world`, `world_to_pixel`, `fk`, `ik`)
+- [ ] Calibrate the overhead-camera homography
+- [ ] Write the system prompt and tool definitions used in every dataset
+- [ ] Prompt stock Qwen3.5-4B with rig photos on a few block-shape, order and tic-tac-toe requests
+
+### 3. Cost estimate and sizing
 
 - [ ] Estimate tokens per sample and training throughput
-- [ ] Compare visual-memory options: raw past frames, pooled 4×, MEM-style encoder
-- [ ] Estimate labelling cost
-- [ ] Fix history size, resolution, batch size, step count and mixture ratios to fit the budget
+- [ ] Estimate labelling throughput with Claude Code headless
+- [ ] Fix resolution, batch size and step counts for both stages to fit the budget
 
-### 3. Community data
+### 4. Community robot data
 
-- [ ] Crawl SO-100/101 datasets from the Hub
+- [ ] Crawl SO-100/101 datasets from the Hugging Face Hub
 - [ ] Filter with heuristics and dedupe
-- [ ] Standardize action space, camera naming and frame rate
+- [ ] Standardize to 12 values, camera naming and frame rate
+- [ ] Label a small sample (task prompt, motion-level reasoning, quality, mistake) and spot-check by hand
+- [ ] Run the full labelling pass
+- [ ] Compute FAST tokens
 - [ ] Report hours and episodes in the final set
 
-### 4. Non-robot data
+### 5. General tool use and vision-language data
 
-- [ ] Assemble the vision-language sets
-- [ ] Check PhysObjects format, images and license
-- [ ] Assemble the text set
-
-### 5. Labelling
-
-- [ ] Write the labelling prompts for every label in the table
-- [ ] Label a small sample and spot-check by hand
-- [ ] Run the full pass
+- [ ] Pick the FineVision subsets
+- [ ] Convert both datasets to Qwen3.5's format
+- [ ] Set aside the held-back prompts and score the stock model
 
 ### 6. Model and training code
 
-- [ ] Implement the model and training loop
+- [ ] Implement the VLM with FAST tokens and the action expert with knowledge insulation
+- [ ] Implement the fresh-frame path with dropout
+- [ ] Implement the tool loop for inference
 - [ ] Overfit a tiny subset
 - [ ] Replay a rollout on the real arms
-- [ ] Re-check the step-2 throughput numbers on the real code
+- [ ] Re-check the step-3 throughput numbers on the real code
+- [ ] Decide the inference hardware
 
-### 7. Task demos
-
-- [ ] Collect pick-and-place demos, with duty logged
-- [ ] Collect whiteboard demos
-- [ ] Collect cable demos
-- [ ] Label as in step 5
-- [ ] Pass the step-6 overfit test on a few demos
-
-### 8. Pretraining run
+### 7. Stage 1 run
 
 - [ ] Launch the run
 - [ ] Check on held-out data
+- [ ] Run the preservation check
 - [ ] Short real-arm test
 
-### 9. Post-training
+### 8. Demo robot data
 
-- [ ] Run post-training on the 80/20 mix
+- [ ] Prepare the props: blocks, assorted small objects, tissue boxes in at least three colours, tic-tac-toe grid
+- [ ] Collect 400 block-shape demos
+- [ ] Collect 400 order demos
+- [ ] Collect 200 tic-tac-toe demos
+- [ ] Label as in step 4
 
-### 10. Evaluation
+### 9. Agentic traces
+
+- [ ] Write the trace prompts for the five labelling steps
+- [ ] Label a few demos and spot-check by hand
+- [ ] Label all demos
+- [ ] Run every code call and drop the ones that fail or do not match the arm
+
+### 10. Stage 2 run
+
+- [ ] Overfit a few demos
+- [ ] Launch the run
+- [ ] Run the preservation check
+- [ ] Real-arm test on each task
+
+### 11. Evaluation
 
 - [ ] 20 seen and 20 held-out trials per task
-- [ ] Inference-time ablations
+- [ ] Two ablations at 20 trials per task each
 - [ ] Record videos
 
-### 11. Release
+### 12. Release
 
 - [ ] Blog post
 - [ ] X thread
-
-## Open points
-
-Settled as we reach them.
-
-- Force dropout rate.
-- Trial counts for the ablations.
