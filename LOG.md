@@ -25,9 +25,12 @@ About $5k total: roughly $500 on Modal, the rest on AWS. Setup details to come f
 ## Repo state
 
 - `scripts/contact_log.py`: bimanual teleop that logs follower position, speed, load, voltage, temperature, current and command to `logs/*.csv`. It records no camera frames.
-- `assets/so101_new_calib.urdf`: arm model, needed for the `fk` and `ik` helpers (via `pin`).
+- `assets/so101/`: URDF and STL meshes (official SO-ARM100 repo), loaded by LeRobot's `RobotKinematics` (placo) for `fk`.
+- `calib/overhead_homography.json`: overhead camera to table plane, plus the right base's pose.
+- `agent/`: `helpers.py` (pixel_to_world, world_to_pixel, fk, ik), `sandbox.py`, `tools.py` (tool schemas, system prompts, plan/memory edits), `prompt.py` (prompt builder), `prompts/system_demo.md` and `prompts/system_community.md`.
+- `scripts/try_agent.py`: one agent step on the real rig with a stock VLM on OpenRouter (the robot does not move); runs save to `logs/try_agent/`.
 - Arm calibration is done through the lerobot CLI; there is no calibration code here.
-- The torque-estimation code and data from step 1 (`fit_dynamics.py`, `fit_kd.py`, `calib/`, `logs/`) were removed on 2027-01-01 and are in git history (commit f6808f5).
+- The torque-estimation code and data from step 1 (`fit_dynamics.py`, `fit_kd.py`, the old `calib/` and `logs/`) were removed on 2027-01-01 and are in git history (commit f6808f5).
 
 ## Paper notes (design-relevant facts only)
 
@@ -205,4 +208,66 @@ Read in full on 2026-12-25 (body + appendices, references skipped). Text copies 
 - Decision (user, 2027-01-01): the drawing task is replaced by recreating shapes with blocks. Shape lists carried over from drawing; 4–10 blocks per shape and varied size and position are proposed, not confirmed.
 - Decision (user, 2027-01-01): customer orders have 10 objects on the table, 2 boxes and 1–3 objects per box; held out is 3 boxes. Boxes are tissue boxes so the contents are hidden. At least three box colours in training. Larger counts and unseen objects dropped as held-out cases.
 - Decisions (user, 2027-01-01): touch and contact work are cut from this project (too much time); touch-related servo data is still recorded in demos. Inference hardware TBD. Remaining proposed details (block counts per shape, order object choice, ablations on held-out cases) removed from the plan as unnecessary for now.
-- Cleanup (2027-01-01): removed `scripts/fit_dynamics.py`, `scripts/fit_kd.py`, `calib/` and `logs/` (touch is cut) and the `scipy` dependency. Updated the Goal, Hardware, Repo state, Label notes and Open items sections. Not committed.
+- Cleanup (2027-01-01): removed `scripts/fit_dynamics.py`, `scripts/fit_kd.py`, `calib/` and `logs/` (touch is cut) and the `scipy` dependency. Updated the Goal, Hardware, Repo state, Label notes and Open items sections.
+
+## 2027-01-01 — overhead-camera homography (step 2)
+
+- Method: 10 post-it notes with pen dots on the mat; dots found in an overhead frame (blackhat filter, checked by eye). Each follower touched the dots it could reach by teleop (`contact_log.py`), holding still; tip position from URDF FK of `gripper_frame_link` with q = (ticks − 2048) rad. Touches matched to dots by trying every in-order subset.
+- Result in `calib/overhead_homography.json`: one homography from pixels to the left follower's base frame, plus the right base's 2D pose in that frame (at (−0.034, −0.392) m, yaw −5°). 12 touches (left 7, right 5), rms 4.6 mm, max 8.3 mm.
+- The robot's left arm is on the image right (arms face the camera).
+- FK tip height on the flat table ranges 11–45 mm across touches, so the joint zero offsets are probably a few degrees off. Not corrected; matters if code uses `ik` for precise heights.
+- Fitting scripts were throwaway (scratchpad, not kept).
+
+## 2027-01-01 — agent sandbox, helpers, tools and system prompt (step 2)
+
+- Joint-angle convention corrected: the URDF matches LeRobot degrees (0 = middle of the calibrated range), not ticks − 2048. With it, tip heights on the flat table agree to 4 mm sd (was 25–31 mm spread), so most of the earlier height spread was this, not hovering. Homography refit with it: rms 5.7 mm, max 10.8 mm; table at z = −0.017 m in the left base frame.
+- Our rig's LeRobot config uses degrees for the arm joints and 0–100 for the gripper (0 closed). Some community datasets may use −100..100 instead (`use_degrees=False`); check during standardization.
+- `agent/helpers.py`: `pixel_to_world`, `world_to_pixel`, `fk`, `ik`, `point`, all in the left base frame, metres, LeRobot degrees. `ik` holds wrist roll fixed and scans pitch from 90° (straight down) outwards; round-trip error under 0.4 mm on the calibration touches, about 0.2 s a call, solves 93% of random reachable targets (misses are contorted poses). Forcing straight down makes much of the table unreachable, so pitch is free by default.
+- `agent/sandbox.py`: warm worker process, fresh globals per script, 10 s timeout with restart, output cut at 2,000 characters, errors reported as `line N: Type: message`. Not a security boundary. `point` calls go back to the host; no pointing model is wired yet.
+- `agent/tools.py`: tool schemas (`python`, `plan_diff`, `memory_diff`) in the format Qwen's chat template takes, and `apply_edits` (old/new string edits; empty old appends, empty new deletes). `agent/system_prompt.md`: draft for review.
+- Later the same day (user decisions): `point` removed; the VLM writes image points itself in Qwen's 0–1000 format, which `pixel_to_world` / `world_to_pixel` now use. World frame shifted so the table is z = 0 (origin below the left base; the −0.017 m offset is probably a base mount, not confirmed). `fk` also returns roll (the wrist_roll joint). `plan_diff` / `memory_diff` take one `old` / `new` pair per call instead of a list. Tool guidance moved from the system prompt into the tool descriptions.
+- Qwen3.5-4B pointing (third-party numbers, not the official card): RefCOCO avg about 88, CountBench 96.3, Point-Bench 56–64 depending on the evaluator.
+- Qwen3.5's chat template (checked from the Hub repo): tools render as a `<tools>` JSON block at the top of the system turn, calls are XML (`<tool_call><function=name><parameter=arg>...`), results come back in a user turn as `<tool_response>`, and assistant turns start with a `<think>` block. Native image points are 0–1000 relative (checked later the same day, see below).
+- `fk` / `ik` switched to LeRobot's `RobotKinematics` (placo), at the user's request. Needed `lerobot[kinematics]` (placo) and the SO-101 meshes, downloaded from TheRobotStudio/SO-ARM100 `Simulation/SO101/assets` (16 MB of STL); the URDF there is byte-identical to ours. URDF and meshes now live in `assets/so101/`. `pin` removed (its urdfdom version conflicts with placo's).
+- LeRobot's `inverse_kinematics` bug: it sets the start joints but does not call `update_kinematics()` before its first Newton step, so that step uses the previous call's pose and can land far away. Worked around by calling `forward_kinematics(seed)` first. Its teleop use (small steps from the current pose) hides this.
+- LeRobot's IK is a local solver with a full-pose target. Wrapper: orientation targets built from the arm's own geometry (lift, elbow and wrist_flex axes are parallel, so reachable orientations are pan × one pitch angle × roll); pan = −bearing (positive pan turns the arm towards −y); re-aim pan when wrist roll shifts the tip; 33 starting poses; pitch scanned from 90° down in 2.5° steps when not given.
+- Result: all 12 calibration touches solve (round trip ≤ 0.8 mm); 87% of random reachable targets (vs 93% with the earlier custom solver); about 0.1 s a call, 0.4 s for an unreachable target near the edge. Helpers take 1.5 s to load (placo loads the meshes); the sandbox waits for that before timing a script.
+- Reverted (user, same day): `ik` is the least-squares solver again; `fk` stays on LeRobot's `RobotKinematics`. Fixes carried over: pan = −bearing for the starting poses (the earlier solver had this sign wrong), aim from the pan axis, stop a start that has stalled. Pitch scanned in 5° steps, then one 2.5° step back towards straight down. Result: all calibration touches (round trip ≤ 0.44 mm), 98% of random reachable targets, about 0.14 s a call, 0.6 s for an unreachable target near the edge. placo and the meshes are still needed for `fk`.
+- System prompt split (user): shared agent instructions in `agent/prompts/system.md` with a `{robot}` section; our rig's section in `agent/prompts/robot_rig.md` (arms, cameras, joint state, frame, helpers); community sections from `tools.community_robot(arms, cameras)` (which slot a single arm is in, camera names, no helpers). `tools.system_prompt(robot)` fills it in.
+
+
+### 2027-01-01: prompt builder
+
+- `agent/prompt.py` `build_messages` turns one motion step into Qwen3.5 chat messages: system prompt; a user turn with task, metadata, labelled frames (camera and time, oldest first), joint state (one line per arm, whole degrees, "missing" for an absent arm), plan and memory; then the step's tool calls and results; then the `<motion>` target.
+- Thinking is optional and off by default: each tool-call turn and the motion turn can carry reasoning, which goes in its `<think>` block; without it the block is empty.
+- Metadata follows π0.7 (arXiv 2604.15483): plain text, speed rounded to 5 s, training dropout 15% for all and 5% per field, inference speed at the task's 15th percentile with quality 5 and mistake false. The system prompt now explains the three fields.
+- Checked by rendering through the Qwen3.5 template with jinja2: 9 image slots, tool call XML and tool response as expected.
+
+### 2027-01-01: pipeline smoke test with a stock VLM
+
+- The Qwen3.5-4B download ran at about 0.5 MB/s (about 5 hours), so the test used `qwen/qwen3.5-9b` on OpenRouter (the smallest Qwen3.5 there). OpenRouter is for smoke tests only.
+- `scripts/try_agent.py`: captures 3 frames per camera 1 s apart (OpenCV 0 overhead, 1 and 2 wrist; which wrist is which is unchecked; 3 is the Mac webcam), reads joint state without touching torque, builds the prompt, runs tool calls, stops at `<motion>` or after 5 calls. The robot does not move. Runs save to `logs/try_agent/<time>/`.
+- Empty table, task "touch the middle of the table with the right gripper": the pipeline works end to end (about 3.4k prompt tokens, 2–11 s per reply). The model used `pixel_to_world` and `ik` correctly, then wrote a plan, ticked it before moving, repeated a failing `plan_diff` three times and never wrote `<motion>`. Transcript: `logs/try_agent/2027-01-01_9b_smoke.txt`.
+
+### 2027-01-01: review against π1 and EgoLAP
+
+- Wrist cameras re-checked with an object in front of the left wrist: OpenCV 2 = left wrist, 1 = right wrist (matches 2026-12-26). `try_agent.py` had them swapped for the smoke test; fixed.
+- `ik` now rejects a pose that is not (x, y, z) (it used to read a 4th value as pitch without saying so). Prompt and docstrings state the required arguments of `fk` and `ik`.
+- `memory_diff` description widened beyond "what the cameras may not show" to object states, hidden contents, user requests and past attempts.
+- Motion guidance in the system prompt follows EgoLAP (arXiv 2610.08726) Sec. 3.4 and its labelling prompts: current state with grounded contact claims, the local physical purpose of the move, then each arm's direction and gripper. π1's Fig. 4 line stays as the example.
+- `try_agent.py` now lets the model reason by default (`--no-think` to turn off).
+- EgoLAP facts worth keeping: language actions ("Left arm: move forward 5 cm, ..., close gripper.", cm and 5° steps, computed from the trajectory) plus motion-level reasoning gave 80% vs 45% real-world progress without reasoning; reasoning helped FAST far less and hurt it on the real robot. An ECoT-style subtask + boxes + trace prefix did not help. Labels came from Gemini given the computed language action; rationale present 50% of the time and supervised 50% of that.
+- Checked Qwen3.5's point format: asked `qwen/qwen3.5-9b` (OpenRouter) to point at both gripper tips and the two near table corners in a 1280x720 overhead frame. It returned `point_2d` values with y up to 994 (impossible as pixels), and scaled as 0–1000 all four landed on target. Third-party Qwen3.5 integrations say the same; Qwen3-VL switched to 0–1000 from Qwen2.5-VL's absolute pixels. Tested on 9B, not 4B.
+
+### 2027-01-01: plan/memory prompting, second round of 9B smoke tests
+
+- Tool descriptions and system prompt now say how to use plan and memory (write the whole plan in one call, tick only when the frames show a subtask done, one fact per line, copy `old` exactly). New `tools.run_edit` returns the updated text on success and the unchanged text on failure, so the model can retry. `apply_edit` strips stray newlines at the ends of `old` / `new`.
+- `try_agent.py` uses Qwen's recommended sampling (0.6 / 0.95 / top-k 20 with thinking, 0.7 / 0.8 without). At temperature 0 with thinking the 9B looped.
+- Four runs on the same empty-table task (`logs/try_agent/2027-01-01_0952*` to `_0955*`): the plan is written correctly in one call, `pixel_to_world` then `ik` is used correctly once told image points are not positions, and failed edits are recovered by copying the shown text. Still failing: it ticks a subtask right after computing joint angles, repeats the same calls, and never writes `<motion>`. With thinking on, by the 4th reply it writes tool calls inside its reasoning and loops. Not fixed by prompting so far.
+- Later: system prompt gained an "Each step" procedure and a worked example (plan_diff, python, motion). The sandbox now prints the value of a final bare expression and returns "(no output; print what you need)" when nothing prints (the 9B called helpers without print and looped on the empty result). Rerun without thinking: cleaner tool use, but it still ticked the only subtask right after `pixel_to_world` and never wrote `<motion>`. With thinking on, it wrote a malformed tool call inside its reasoning.
+- System prompt restructured (user): `# Robot agent` header (Qwen's template puts our text straight after its `</IMPORTANT>` block with no delimiter, so the header mirrors its `# Tools`), then Inputs, Metadata, Plan and memory, Motion (customer-order example), then the dataset section. "Each step" + worked example moved into the dataset sections: `robot_rig.md` (with python) and `prompts/steps_community.md` (no tools), which `community_robot()` appends. Plan/memory policy lives only in the system prompt; tool descriptions keep only the mechanics.
+- Decision (user, 2027-01-01): customer orders use coloured blocks, not assorted objects. PLAN.md and all prompt examples updated.
+- Decision (user, 2027-01-01): two separate system prompts instead of swapped-in sections: `system_demo.md` (tools, plan, memory, helpers, steps, worked example) and `system_community.md` (arms and cameras filled in per dataset; no tools, plan or memory, so community samples never contradict plan instructions). `build_messages(system=..., plan=None, memory=None)` leaves those sections out. Both say directions are from the robot's own view. Example image points and `pixel_to_world` output recomputed from the real calibration (the earlier ones were made up and inconsistent).
+- Metadata section now only describes the fields; "act to match it" removed (π0.7 gives no instruction either; the model learns the conditioning from data).
+- Metadata explanation removed from both system prompts (user); the user-turn line now explains itself: `Episode length: 30 s. Quality: 5/5. Mistake this step: false.`
+- 9B rerun with the split demo prompt (`logs/try_agent/` latest two): without thinking it looped on empty plan_diff / python calls; with thinking it treated image point (500, 500) as the world origin, then wrote its next call inside the reasoning (OpenRouter does not parse those). Still no `<motion>`. Step 2's stock-model item stays open (user) until the props are ready; only the 9B on an empty table has been tried.

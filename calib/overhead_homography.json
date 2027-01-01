@@ -1,0 +1,71 @@
+{
+ "note": "Overhead camera (OpenCV index 0, 1280x720) to table plane. World frame = left follower base_link (URDF so101_new_calib), metres; x forward, y to the robot's left. The robot's left arm is on the image RIGHT. Right-arm base-frame point p maps to world as R @ p[:2] + t (yaw only). Joint angles: LeRobot degrees (0 = middle of the calibrated range) converted to radians. Fitted 2027-01-01 from 12 teleop touches on 10 dots.",
+ "image_size": [
+  1280,
+  720
+ ],
+ "H_pixel_to_world": [
+  [
+   -0.00015821582824631289,
+   0.0031372094842764798,
+   -0.5562759802879484
+  ],
+  [
+   0.0018632636464854606,
+   -0.00015956502335402636,
+   -1.4943786828454362
+  ],
+  [
+   2.2512643885841157e-05,
+   0.0031499237019606266,
+   1.0
+  ]
+ ],
+ "right_base_to_world_R": [
+  [
+   0.9957313334593628,
+   -0.09229903340360178
+  ],
+  [
+   0.09229903340360178,
+   0.9957313334593628
+  ]
+ ],
+ "right_base_to_world_t": [
+  0.04338492192238686,
+  -0.3770751883250293
+ ],
+ "table_z": -0.017253678344182777,
+ "dots_touched": {
+  "left": [
+   1,
+   2,
+   3,
+   5,
+   6,
+   7,
+   10
+  ],
+  "right": [
+   1,
+   2,
+   4,
+   5,
+   8
+  ]
+ },
+ "per_touch_error_mm": [
+  6.2,
+  10.8,
+  8.3,
+  6.5,
+  4.6,
+  4.4,
+  1.9,
+  5.1,
+  4.3,
+  3.0,
+  3.0,
+  4.6
+ ]
+}

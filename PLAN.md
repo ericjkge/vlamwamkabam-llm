@@ -28,7 +28,8 @@ Train an agentic VLA.
 - The agent history holds the tool calls and results from the current motion step only.
 - Joint state is given to the VLM as text.
 - The prompt has separate parts in this order: system prompt, task, metadata, then the rest.
-- The metadata is speed, quality and mistake.
+- The metadata is speed, quality and mistake, as plain text in the user turn, like π0.7: `Episode length: 30 s. Quality: 5/5. Mistake this step: false.` Speed is the episode length in seconds, quality is 1–5, and mistake is set for each step. The system prompt does not explain them.
+- In training, all metadata is dropped 15% of the time and each field 5% of the time. At inference: speed is the task's 15th-percentile length, quality is 5 and mistake is false.
 - Fresh frames are the current frames, passed through the VLM's vision encoder and given straight to the action expert. They are dropped on 20% of training samples.
 - **Open:** inference hardware, to be decided.
 
@@ -45,18 +46,19 @@ The sandbox has numpy and these pre-loaded helpers:
 
 | Helper | Returns |
 |---|---|
-| `point(camera, "object")` | pixel location |
-| `pixel_to_world(pixel)` | position on the table plane |
-| `world_to_pixel(position)` | pixel location |
-| `fk(joints)` | gripper pose (forward kinematics) |
-| `ik(pose)` | joint angles (inverse kinematics) |
+| `pixel_to_world(point)` | position on the table plane |
+| `world_to_pixel(position)` | overhead image point |
+| `fk(joints, arm)` | gripper pose (forward kinematics) |
+| `ik((x, y, z), arm, pitch=None, roll=0)` | joint angles (inverse kinematics) |
 
-- The two pixel helpers use a homography between the overhead camera and the table plane.
-- The system prompt tells the agent to keep script output short.
+- The VLM finds objects itself and writes image points as (x, y) from 0 to 1000, Qwen's native format; there is no pointing helper.
+- The two pixel helpers use a homography between the overhead camera and the table plane (`calib/overhead_homography.json`). They are valid only for points on the table, so use the point where an object meets the table.
+- Positions are in metres: x forward from the left arm's base, y towards the robot's left, z up from the table surface.
+- The python tool's description tells the agent to keep script output short.
 
 ## Training
 
-Both stages use the same prompt layout and tool definitions. Shares are by sample.
+Demo data and community data use separate system prompts (`agent/prompts/system_demo.md`, `agent/prompts/system_community.md`). Community samples get no tools, plan or memory. Shares are by sample.
 
 ### Stage 1: actions
 
@@ -65,7 +67,7 @@ Both stages use the same prompt layout and tool definitions. Shares are by sampl
 | Community robot | 80% | motion-level reasoning (FAST tokens) | continuous actions |
 | General tool use and vision-language | 20% | to keep its existing abilities | — |
 
-Plan, memory and agent history are empty, since community data has no tool calls.
+Community samples use the community prompt: no tools, plan or memory.
 
 ### Stage 2: agent
 
@@ -104,10 +106,10 @@ Teleoperated on our rig, with the same labels as community robot data. Touch-rel
 | Task | Relies on | Episodes | Trained on | Held out |
 |---|---|---|---|---|
 | Recreate a named shape with blocks | code (strong), plan (medium), memory (weak) | 400 | line, arc, circle, triangle, square, rectangle, zigzag, X | heart, five-pointed star |
-| Fulfill a customer order | code (weak), plan (strong), memory (strong) | 400 | 2 boxes, 1–3 objects each | 3 boxes, 1–3 objects each |
+| Fulfill a customer order | code (weak), plan (strong), memory (strong) | 400 | 2 boxes, 1–3 blocks each | 3 boxes, 1–3 blocks each |
 | Play tic-tac-toe with blocks | code (strong), plan (medium), memory (weak) | 200 | games against a person | new games |
 
-- Each order starts with 10 objects on the table. The order boxes are coloured tissue boxes, so the contents are hidden and the model has to remember them.
+- Orders use coloured blocks, not assorted objects. Each order starts with 10 blocks on the table. The order boxes are coloured tissue boxes, so the contents are hidden and the model has to remember them.
 - Training uses at least three box colours, two at a time, so the held-out third box is not a new colour.
 - 80% clean successes and 20% successful recoveries in each task.
 
@@ -156,9 +158,10 @@ Existing datasets with their own verified labels, converted to Qwen3.5's chat an
 
 ### 2. Tools and prompt
 
-- [ ] Build the Python sandbox and the helpers (`point`, `pixel_to_world`, `world_to_pixel`, `fk`, `ik`)
-- [ ] Calibrate the overhead-camera homography
-- [ ] Write the system prompt and tool definitions used in every dataset
+- [x] Build the Python sandbox and the helpers (`pixel_to_world`, `world_to_pixel`, `fk`, `ik`) in `agent/`
+- [x] Calibrate the overhead-camera homography
+- [x] Write the system prompts (demo and community, `agent/prompts/`) and tool definitions (`agent/tools.py`)
+- [x] Write the prompt builder (`agent/prompt.py`): system prompt, task, metadata, labelled frames, joint state, plan, memory and agent history, through Qwen3.5's chat template
 - [ ] Prompt stock Qwen3.5-4B with rig photos on a few block-shape, order and tic-tac-toe requests
 
 ### 3. Cost estimate and sizing
@@ -202,7 +205,7 @@ Existing datasets with their own verified labels, converted to Qwen3.5's chat an
 
 ### 8. Demo robot data
 
-- [ ] Prepare the props: blocks, assorted small objects, tissue boxes in at least three colours, tic-tac-toe grid
+- [ ] Prepare the props: coloured blocks, tissue boxes in at least three colours, tic-tac-toe grid
 - [ ] Collect 400 block-shape demos
 - [ ] Collect 400 order demos
 - [ ] Collect 200 tic-tac-toe demos
