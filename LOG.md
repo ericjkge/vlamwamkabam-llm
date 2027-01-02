@@ -271,3 +271,7 @@ Read in full on 2026-12-25 (body + appendices, references skipped). Text copies 
 - Metadata section now only describes the fields; "act to match it" removed (π0.7 gives no instruction either; the model learns the conditioning from data).
 - Metadata explanation removed from both system prompts (user); the user-turn line now explains itself: `Episode length: 30 s. Quality: 5/5. Mistake this step: false.`
 - 9B rerun with the split demo prompt (`logs/try_agent/` latest two): without thinking it looped on empty plan_diff / python calls; with thinking it treated image point (500, 500) as the world origin, then wrote its next call inside the reasoning (OpenRouter does not parse those). Still no `<motion>`. Step 2's stock-model item stays open (user) until the props are ready; only the 9B on an empty table has been tried.
+
+### 2027-01-02
+
+- Step 3 (cost estimate and sizing) removed (user). Rough estimate at the time: one run of both stages about $500–1,000 on H100s (~3.3B + ~1.5B tokens, 35% utilisation assumed), $1.5–3k with reruns. Labelling throughput comes from the step-3 (was step-4) labelling sample; training throughput is measured in the model-code step.

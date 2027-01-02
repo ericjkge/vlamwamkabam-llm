@@ -164,46 +164,40 @@ Existing datasets with their own verified labels, converted to Qwen3.5's chat an
 - [x] Write the prompt builder (`agent/prompt.py`): system prompt, task, metadata, labelled frames, joint state, plan, memory and agent history, through Qwen3.5's chat template
 - [ ] Prompt stock Qwen3.5-4B with rig photos on a few block-shape, order and tic-tac-toe requests
 
-### 3. Cost estimate and sizing
-
-- [ ] Estimate tokens per sample and training throughput
-- [ ] Estimate labelling throughput with Claude Code headless
-- [ ] Fix resolution, batch size and step counts for both stages to fit the budget
-
-### 4. Community robot data
+### 3. Community robot data
 
 - [ ] Crawl SO-100/101 datasets from the Hugging Face Hub
 - [ ] Filter with heuristics and dedupe
 - [ ] Standardize to 12 values, camera naming and frame rate
-- [ ] Label a small sample (task prompt, motion-level reasoning, quality, mistake) and spot-check by hand
+- [ ] Label a small sample (task prompt, motion-level reasoning, quality, mistake), spot-check by hand and time it for labelling throughput
 - [ ] Run the full labelling pass
 - [ ] Compute FAST tokens
 - [ ] Report hours and episodes in the final set
 
-### 5. General tool use and vision-language data
+### 4. General tool use and vision-language data
 
 - [ ] Pick the FineVision subsets
 - [ ] Convert both datasets to Qwen3.5's format
 - [ ] Set aside the held-back prompts and score the stock model
 
-### 6. Model and training code
+### 5. Model and training code
 
 - [ ] Implement the VLM with FAST tokens and the action expert with knowledge insulation
 - [ ] Implement the fresh-frame path with dropout
 - [ ] Implement the tool loop for inference
 - [ ] Overfit a tiny subset
 - [ ] Replay a rollout on the real arms
-- [ ] Re-check the step-3 throughput numbers on the real code
+- [ ] Measure training throughput on the real code
 - [ ] Decide the inference hardware
 
-### 7. Stage 1 run
+### 6. Stage 1 run
 
 - [ ] Launch the run
 - [ ] Check on held-out data
 - [ ] Run the preservation check
 - [ ] Short real-arm test
 
-### 8. Demo robot data
+### 7. Demo robot data
 
 - [ ] Prepare the props: coloured blocks, tissue boxes in at least three colours, tic-tac-toe grid
 - [ ] Collect 400 block-shape demos
@@ -211,27 +205,27 @@ Existing datasets with their own verified labels, converted to Qwen3.5's chat an
 - [ ] Collect 200 tic-tac-toe demos
 - [ ] Label as in step 4
 
-### 9. Agentic traces
+### 8. Agentic traces
 
 - [ ] Write the trace prompts for the five labelling steps
 - [ ] Label a few demos and spot-check by hand
 - [ ] Label all demos
 - [ ] Run every code call and drop the ones that fail or do not match the arm
 
-### 10. Stage 2 run
+### 9. Stage 2 run
 
 - [ ] Overfit a few demos
 - [ ] Launch the run
 - [ ] Run the preservation check
 - [ ] Real-arm test on each task
 
-### 11. Evaluation
+### 10. Evaluation
 
 - [ ] 20 seen and 20 held-out trials per task
 - [ ] Two ablations at 20 trials per task each
 - [ ] Record videos
 
-### 12. Release
+### 11. Release
 
 - [ ] Blog post
 - [ ] X thread
